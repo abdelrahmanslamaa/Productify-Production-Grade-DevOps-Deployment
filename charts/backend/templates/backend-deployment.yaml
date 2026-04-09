@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: production
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+        azure.workload.identity/use: "true"
+    spec:
+      serviceAccountName: {{ .Values.azure.serviceAccount }}
+      containers:
+      - name: backend-api
+        image: {{ .Values.image.repository }}:{{ .Values.image.tag }}
+        ports:
+        - containerPort: 3000
+        env:
+        - name: PORT
+          value: "3000"
+        - name: NODE_ENV
+          value: "production"
+        - name: DB_HOST
+          valueFrom:
+            secretKeyRef:
+              name: productify-secrets
+              key: DB_HOST
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: productify-secrets
+              key: DATABASE_URL
+        - name: CLERK_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: productify-secrets
+              key: CLERK_SECRET_KEY
+        - name: CLERK_PUBLISHABLE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: productify-secrets
+              key: CLERK_PUBLISHABLE_KEY
+        volumeMounts:
+        - name: secrets-store-inline
+          mountPath: "/mnt/secrets-store"
+          readOnly: true
+      volumes:
+        - name: secrets-store-inline
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: "productify-kv-secrets"

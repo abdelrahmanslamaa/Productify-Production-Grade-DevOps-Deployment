@@ -1,0 +1,13 @@
+# Filled by Infra Pipeline
+azure:
+  managedIdentityClientId: ""
+  keyvaultName: ""
+  tenantId: ""
+  serviceAccount: "productify-db-sa"
+
+
+# This is filled by your CODE pipeline
+image:
+  repository: "producifyapp7121.azurecr.io/backend"
+  tag: "latest"
+

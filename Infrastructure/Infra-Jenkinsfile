@@ -1,0 +1,126 @@
+properties([
+    parameters([
+        string(
+            name: 'Environment',
+            defaultValue: 'dev',
+            description: 'Environment name (dev, staging, production)'
+        ),
+        choice(
+            name: 'Terraform_Action',
+            choices: ['plan', 'apply', 'destroy'],
+            description: 'Select the Terraform action to perform'
+        )
+    ])
+])
+
+pipeline {
+    agent any
+
+    environment {
+        TF_DIR = "Infrastructure/"
+    }
+
+    stages {
+        stage('Preparing & Git Pull') {
+            steps {
+                deleteDir()
+                checkout scm
+            }
+        }
+
+        stage('Terraform Core') {
+            // Only runs if files in Infrastructure folder or the Jenkinsfile itself changed
+            // OR if triggered manually
+            when {
+                anyOf {
+                    changeset "Infrastructure/**"
+                    expression { currentBuild.getBuildCauses().toString().contains('UserIdCause') }
+                }
+            }
+            steps {
+                withCredentials([azureServicePrincipal(
+                    credentialsId: 'productify_sp',
+                    clientIdVariable: 'ARM_CLIENT_ID',
+                    clientSecretVariable: 'ARM_CLIENT_SECRET',
+                    subscriptionIdVariable: 'ARM_SUBSCRIPTION_ID',
+                    tenantIdVariable: 'ARM_TENANT_ID'
+                )]) {
+                    script {
+                        sh "terraform -chdir=${env.TF_DIR} init"
+
+                        if (params.Terraform_Action == 'plan') {
+                            sh "terraform -chdir=${env.TF_DIR} plan -out=tfplan"
+                        }
+
+                        if (params.Terraform_Action == 'apply') {
+                            input message: "Approve Terraform Apply to ${params.Environment}?"
+                            sh "terraform -chdir=${env.TF_DIR} plan -out=tfplan"
+                            sh "terraform -chdir=${env.TF_DIR} apply tfplan"
+                        }
+
+                        if (params.Terraform_Action == 'destroy') {
+                            sh "terraform -chdir=${env.TF_DIR} destroy -auto-approve"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Sync Infra to Kubernetes') {
+            when {
+                allOf {
+                    expression { params.Terraform_Action == 'apply' }
+                    anyOf {
+                        changeset "Infrastructure/**"
+                        expression { currentBuild.getBuildCauses().toString().contains('UserIdCause') }
+                    }
+                }
+            }
+            steps {
+                withCredentials([azureServicePrincipal(credentialsId: 'productify_sp')]) {
+                    script {
+                        def outputs = [
+                            kvName: "kv_name",
+                            clientId: "managed_identity_client_id",
+                            tenantId: "tenant_id",
+                            K8SServiceAccount: "k8s_service_account",
+                            AksName: "aks_name",
+                            RgName: "rg_name"
+                        ].collectEntries { key, tfOutput ->
+                            [key, sh(script: "terraform -chdir=${env.TF_DIR} output -raw ${tfOutput}", returnStdout: true).trim()]
+                        }
+
+                        sh "az aks get-credentials --resource-group ${outputs.RgName} --name ${outputs.AksName} --overwrite-existing"
+
+                        echo "--- Seeding Helm Charts ---"
+
+                        sh """
+                        helm upgrade --install productify-backend ./charts/backend \
+                            --namespace production \
+                            --set azure.managedIdentityClientId=${outputs.clientId} \
+                            --set azure.keyvaultName=${outputs.kvName} \
+                            --set azure.tenantId=${outputs.tenantId} \
+                            --set azure.serviceAccount=${outputs.K8SServiceAccount} \
+                            --create-namespace
+                        """
+
+                        sh """
+                        helm upgrade --install productify-frontend ./charts/frontend \
+                            --namespace production \
+                            --create-namespace
+                        """
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            echo "Infrastructure Pipeline execution finished."
+        }
+        failure {
+            echo "Pipeline FAILED. Check the Terraform logs."
+        }
+    }
+}

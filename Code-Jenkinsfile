@@ -1,0 +1,140 @@
+pipeline {
+    agent any
+
+    parameters {
+        choice(
+            name: 'Docker_Build',
+            choices: ['both', 'frontend', 'backend'],
+            description: 'Select which service to build and deploy'
+        )
+        string(
+            name: 'Acr_repo',
+            defaultValue: 'your-acr-name',
+            description: 'Azure Container Registry name (without .azurecr.io)'
+        )
+        string(
+            name: 'Clerk_Key',
+            defaultValue: '',
+            description: 'Clerk Publishable Key (Frontend only)'
+        )
+    }
+
+    environment {
+        ACR_URL = "${params.Acr_repo}.azurecr.io"
+    }
+
+    stages {
+
+        stage('Preparing & Git Hash') {
+            steps {
+                deleteDir()
+                checkout scm
+                script {
+                    env.GIT_COMMIT_HASH = sh(
+                        returnStdout: true,
+                        script: 'git rev-parse --short HEAD'
+                    ).trim()
+
+                    env.IMAGE_TAG = "v${BUILD_NUMBER}-${env.GIT_COMMIT_HASH}"
+
+                    echo "Targeting Commit: ${env.GIT_COMMIT_HASH}"
+                    echo "Image Tag: ${env.IMAGE_TAG}"
+                }
+            }
+        }
+
+        stage('Docker Build & Push') {
+            when {
+                anyOf {
+                    changeset "frontend/**"
+                    changeset "backend/**"
+                    expression { params.Docker_Build != 'both' }
+                }
+            }
+
+            steps {
+                withCredentials([azureServicePrincipal('productify_sp')]) {
+                    script {
+
+                        sh "az acr login --name ${params.Acr_repo}"
+
+                        // Build Frontend
+                        if (params.Docker_Build == 'frontend' || params.Docker_Build == 'both') {
+                            dir('frontend') {
+                                sh """
+                                docker build \
+                                    --build-arg VITE_CLERK_PUBLISHABLE_KEY=${params.Clerk_Key} \
+                                    --build-arg VITE_API_URL=/api \
+                                    -t ${env.ACR_URL}/frontend:${env.IMAGE_TAG} .
+                                """
+
+                                sh "docker push ${env.ACR_URL}/frontend:${env.IMAGE_TAG}"
+                            }
+                        }
+
+                        // Build Backend
+                        if (params.Docker_Build == 'backend' || params.Docker_Build == 'both') {
+                            dir('backend') {
+                                sh """
+                                docker build \
+                                    -t ${env.ACR_URL}/backend:${env.IMAGE_TAG} .
+                                """
+
+                                sh "docker push ${env.ACR_URL}/backend:${env.IMAGE_TAG}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Helm Deploy') {
+            steps {
+                withCredentials([azureServicePrincipal('productify_sp')]) {
+                    script {
+
+                        sh """
+                        az aks get-credentials \
+                          --resource-group productify \
+                          --name producify-cluster \
+                          --overwrite-existing
+                        """
+
+                        // Deploy Backend
+                        if (params.Docker_Build == 'backend' || params.Docker_Build == 'both') {
+                            sh """
+                            helm upgrade --install productify-backend ./charts/backend \
+                                --namespace production \
+                                --set image.repository=${env.ACR_URL}/backend \
+                                --set image.tag=${env.IMAGE_TAG} \
+                                --reuse-values \
+                                --atomic \
+                                --timeout 5m
+                            """
+                        }
+
+                        // Deploy Frontend
+                        if (params.Docker_Build == 'frontend' || params.Docker_Build == 'both') {
+                            sh """
+                            helm upgrade --install productify-frontend ./charts/frontend \
+                                --namespace production \
+                                --set image.repository=${env.ACR_URL}/frontend \
+                                --set image.tag=${env.IMAGE_TAG} \
+                                --reuse-values \
+                                --atomic \
+                                --timeout 5m
+                            """
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Post-Build Cleanup') {
+            steps {
+                echo "Cleaning up unused Docker images..."
+                sh "docker image prune -f"
+            }
+        }
+    }
+}

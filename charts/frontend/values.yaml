@@ -1,0 +1,10 @@
+# charts/frontend/values.yaml
+
+image:
+  repository: "producifyapp7121.azurecr.io/frontend"
+  tag: "latest"
+
+replicaCount: 1
+
+service:
+  port: 80

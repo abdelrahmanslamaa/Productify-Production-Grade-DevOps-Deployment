@@ -1,0 +1,6 @@
+apiVersion: v2
+name: productify-backend
+description: Helm chart for Productify Node.js API
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
