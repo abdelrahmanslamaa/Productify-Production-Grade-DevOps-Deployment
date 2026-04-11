@@ -179,7 +179,6 @@ This allows the AKS workload identity to securely access the database.
 ## 🚀 Project Goals
 
 The objective of this project was to simulate a real-world production environment and implement secure, automated, and scalable DevOps practices using Azure cloud-native services.
-
 ---
 
 ## ⚠️ Security Notice
